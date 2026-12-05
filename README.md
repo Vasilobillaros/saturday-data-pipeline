@@ -1,6 +1,6 @@
 # Saturday Data Pipeline
 
-A learning project for building a data pipeline with a medallion architecture. The repository downloads US flight delays and cancellations data from Kaggle, loads it into Bronze, and validates and types the data into Silver tables using Python. Gold modeling is planned.
+A learning project for building a data pipeline with a medallion architecture. The repository downloads US flight delays and cancellations data from Kaggle, loads it into Bronze, validates and types the data into Silver, and builds a star schema in Gold for reporting.
 
 **Author:** Vasilis Panagopoulos
 
@@ -14,9 +14,9 @@ The pipeline uses three layers:
 | --- | --- |
 | **Bronze** | Act as the raw landing layer: keep source CSV field values as text, without cleansing or business transformations, and add only two metadata columns: `_source_file` and `_ingested_at`. |
 | **Silver** | Validate and type selected fields while preserving source columns and metadata. No derived columns or row filtering are part of this step. |
-| **Gold** | Provide analysis-ready tables for reporting and business intelligence. |
+| **Gold** | Provide a star schema of facts and dimensions for reporting and business intelligence. |
 
-The Gold layer is intended for analysis and tools such as Power BI or Tableau. The `extract.ipynb` notebook loads CSV data into Bronze, and `silver-type-validation.ipynb` performs the Silver validation and type conversions in Python. Gold modeling remains future work.
+The Gold layer is designed for analysis in tools such as Power BI or Tableau. The `extract.ipynb` notebook loads CSV data into Bronze, `silver-type-validation.ipynb` performs the Silver validation and type conversions, and `gold-star-schema.ipynb` builds the reporting model in Python.
 
 ## Dataset
 
@@ -75,7 +75,7 @@ CREATE DATABASE slv_flightdelays;
 CREATE DATABASE gld_flightdelays;
 ```
 
-MySQL treats a schema as a database. `stg_flightdelays` is the Bronze database, and `slv_flightdelays` stores its typed Silver tables. `gld_flightdelays` is reserved for future Gold work. Bronze tables use the CSV filename without its extension (for example, `airlines` for `airlines.csv`). The create statements are intended to be run once; they do not use `IF NOT EXISTS`.
+MySQL treats a schema as a database. `stg_flightdelays` is the Bronze database, `slv_flightdelays` stores its typed Silver tables, and `gld_flightdelays` stores the reporting star schema. Bronze and Silver tables use the CSV filename without its extension (for example, `airlines` for `airlines.csv`). The database create statements are intended to be run once; they do not use `IF NOT EXISTS`.
 
 To verify that all three databases exist and list their tables (including databases that do not contain tables yet), run:
 
@@ -93,7 +93,7 @@ WHERE s.schema_name IN (
 ORDER BY s.schema_name, t.table_name;
 ```
 
-Both notebooks connect to MySQL using these environment variables and prompt securely for `MYSQL_PASSWORD` if it is not set:
+All three notebooks connect to MySQL using these environment variables and prompt securely for `MYSQL_PASSWORD` if it is not set:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -136,9 +136,28 @@ To create and run the Silver layer:
 
 The Silver notebook reads Bronze data in chunks, validates and converts selected integer, decimal, and date fields, and maps blanks in those fields to `NULL`. Invalid non-empty values stop the run with an error. It preserves all rows, source columns, and ingestion metadata; it does not add or remove columns, deduplicate, or filter rows. Each run replaces all four Silver tables within one transaction, so an error rolls back the replacement.
 
+To build the Gold reporting model:
+
+1. In DBeaver, execute [`sql_scripts/create-gold-tables.sql`](./sql_scripts/create-gold-tables.sql) to create the Gold dimensions and fact tables.
+2. After loading or reloading Silver data, open [`etl_scripts/gold-star-schema.ipynb`](./etl_scripts/gold-star-schema.ipynb) and run its cells from top to bottom.
+
+The Gold model contains `dim_date`, `dim_airline`, and `dim_airport`, plus two facts at different grains: `fact_flight_sample` has one row per flight record in the source sample, and `fact_airport_daily` has one row per airport per date. Both facts connect to `dim_date`; the daily fact also connects to `dim_airport`, while the flight fact connects to `dim_airline` and uses `dim_airport` for both origin and destination. Do not relate the fact tables directly; analyze them through their shared dimensions. In Power BI, one of the two airport relationships is typically inactive; use a role-playing copy of the airport dimension if reports need independent origin and destination slicers.
+
+The airline and airport summary totals in Silver are not mixed into the dimensions or these facts because they have different grains. The Gold notebook uses only descriptive airline and airport fields to build those dimensions. The current flight fact is based on `flights_sample.csv`, so its reporting represents that sample rather than all flights in the source dataset.
+
+## Architecture Diagrams
+
+### ETL Flow
+
+![ETL flow from Kaggle through Bronze, Silver, and Gold to reporting](./docs/images/etl-flow.png)
+
+### Gold Star Schema
+
+![Gold star schema with shared dimensions and flight and airport daily facts](./docs/images/gold-star-schema.png)
+
 ## Reproducibility Notes
 
 - Use the Python version listed in the **Prerequisites** section.
-- Run the cells in each notebook in their displayed order: extract first, then Silver validation and typing.
+- Run the cells in each notebook in their displayed order: extract first, Silver validation and typing second, then the Gold load.
 - A dataset update on Kaggle may change the downloaded files because the notebook requests the latest version. Check the Kaggle dataset page for version-specific information if you need an exact snapshot.
 - Keep secrets, authentication tokens, and downloaded data out of Git.
